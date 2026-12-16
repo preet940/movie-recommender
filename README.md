@@ -12,7 +12,7 @@ Two-stage movie recommendation system (candidate generation + ranking) built on 
 |---|---|---|
 | Popularity | 0.0368 | 0.0179 |
 | Item-item CF (cosine) | 0.0671 | 0.0341 |
-
+| SVD, 128 factors (tuned on val) | 0.0914 | 0.0452 |
 ## Setup
     uv venv --python 3.12 .venv && source .venv/bin/activate
     uv pip install -r requirements.txt

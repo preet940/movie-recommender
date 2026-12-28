@@ -5,3 +5,5 @@ jupyter
 matplotlib
 ipykernel
 scipy
+uv pip install torch
+torch 

@@ -87,4 +87,10 @@ def make_two_tower_recommender(
         top = top[np.argsort(-scores[top])]
         return [int(item_ids[i]) for i in top]
 
+
+    recommend.user_emb = user_emb
+    recommend.item_emb = item_emb
+    recommend.user_map = user_map
+    recommend.item_ids = item_ids
+    
     return recommend

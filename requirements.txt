@@ -9,3 +9,4 @@ uv pip install torch
 torch 
 uv pip install faiss-cpu
 uv pip install lightgbm
+uv pip install pyarrow

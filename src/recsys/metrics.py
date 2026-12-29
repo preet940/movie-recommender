@@ -17,4 +17,4 @@ def evaluate(recommend_fn, train, test, k=10):
         else:
             hits.append(0)
             ndcgs.append(0)
-    return {f"HitRate@{k}": np.mean(hits), f"NDCG@{k}": np.mean(ndcgs)}
+    return {f"HitRate@{k}": float(np.mean(hits)), f"NDCG@{k}": float(np.mean(ndcgs))}

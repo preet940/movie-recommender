@@ -40,32 +40,40 @@ def _dot_scores(cand, U, V, user_map, item_ids, chunk=100_000):
     return out
 
 
-def add_features(cand, train, movies, svd, tt):
-    """Attach ranking features. Everything is computed from `train` only (no leakage)."""
+def build_feature_tables(train, movies):
+    """Precompute everything add_features needs. Uses `train` only (no leakage)."""
+    m = movies.set_index("item_id")
+    G = m["genres"].str.get_dummies(sep="|").astype("float32")   # item x genre, 0/1
+    tr = train[["user_id", "item_id"]].join(G, on="item_id")
+    return {
+        "item_stats": train.groupby("item_id")["rating"].agg(item_pop="size", item_mean="mean"),
+        "user_stats": train.groupby("user_id")["rating"].agg(user_n="size", user_mean="mean"),
+        "year": m["year"],
+        "n_genres": G.sum(axis=1),
+        "G": G,
+        # share of each user's training ratings that fall in each genre
+        "user_genre": tr.groupby("user_id")[list(G.columns)].mean(),
+    }
+
+
+def add_features(cand, tables, svd, tt):
+    """Attach ranking features using precomputed tables and the two retrievers' vectors."""
     cand = cand.copy()
 
-    # 1) scores from the two retrieval models, plus rank within each user's candidates
+    # scores from the two retrieval models, plus rank within each user's candidates
     cand["svd_score"] = _dot_scores(cand, svd.user_factors, svd.item_factors.T, svd.user_map, svd.item_ids)
     cand["tt_score"] = _dot_scores(cand, tt.user_emb, tt.item_emb, tt.user_map, tt.item_ids)
     cand["svd_rank"] = cand.groupby("user_id")["svd_score"].rank(ascending=False)
     cand["tt_rank"] = cand.groupby("user_id")["tt_score"].rank(ascending=False)
 
-    # 2) item and user statistics
-    item_stats = train.groupby("item_id")["rating"].agg(item_pop="size", item_mean="mean")
-    user_stats = train.groupby("user_id")["rating"].agg(user_n="size", user_mean="mean")
-    cand = cand.join(item_stats, on="item_id").join(user_stats, on="user_id")
+    # item and user statistics
+    cand = cand.join(tables["item_stats"], on="item_id").join(tables["user_stats"], on="user_id")
 
-    # 3) movie metadata and genre match
-    m = movies.set_index("item_id")
-    G = m["genres"].str.get_dummies(sep="|").astype("float32")   # item x genre, 0/1
-    cand["year"] = cand["item_id"].map(m["year"])
-    cand["n_genres"] = cand["item_id"].map(G.sum(axis=1))
-
-    # share of each user's training ratings that fall in each genre
-    tr = train[["user_id", "item_id"]].join(G, on="item_id")
-    user_genre = tr.groupby("user_id")[list(G.columns)].mean()
-    UG = user_genre.reindex(cand["user_id"].to_numpy()).to_numpy(dtype="float32")
-    IG = G.reindex(cand["item_id"].to_numpy()).to_numpy(dtype="float32")
+    # movie metadata and genre match
+    cand["year"] = cand["item_id"].map(tables["year"])
+    cand["n_genres"] = cand["item_id"].map(tables["n_genres"])
+    UG = tables["user_genre"].reindex(cand["user_id"].to_numpy()).to_numpy(dtype="float32")
+    IG = tables["G"].reindex(cand["item_id"].to_numpy()).to_numpy(dtype="float32")
     cand["genre_affinity"] = (UG * IG).sum(axis=1) / np.maximum(IG.sum(axis=1), 1)
 
     return cand

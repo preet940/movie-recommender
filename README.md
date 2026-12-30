@@ -12,7 +12,8 @@ Two-stage movie recommendation system (candidate generation + ranking) built on 
 |---|---|---|
 | Popularity | 0.0368 | 0.0179 |
 | Item-item CF (cosine) | 0.0671 | 0.0341 |
-| SVD, 128 factors (tuned on val) | 0.0914 | 0.0452 |
-## Setup
-    uv venv --python 3.12 .venv && source .venv/bin/activate
-    uv pip install -r requirements.txt
+| SVD, 128 factors | 0.0914 | 0.0452 |
+| **Two-stage: SVD + two-tower candidates → LightGBM LambdaRank** | **0.1061** | **0.0555** |
+
+Candidate generation (SVD + two-tower via FAISS, ~149 candidates/user) reaches a recall ceiling of 0.50.
+For a like-for-like comparison with the two-stage row, where each user's validation item is also excluded from recommendations, SVD alone scores 0.0929 / 0.0462.

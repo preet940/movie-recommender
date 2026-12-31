@@ -5,54 +5,28 @@ Run from the repo root:
 """
 import os
 
-# Set before the numeric libraries load: PyTorch, FAISS and LightGBM each bundle
-# an OpenMP runtime, and on macOS they can clash.
+# Set before the numeric libraries load: PyTorch and FAISS each bundle an OpenMP
+# runtime, and on macOS they can clash.
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 
 import argparse
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import faiss  # noqa: F401  (imported early on purpose, before torch)
-import lightgbm as lgb
 import numpy as np
 import pandas as pd
 
 from .baselines import make_svd_recommender
 from .data import load_movies, load_ratings
 from .metrics import evaluate
-from .ranker import (
-    FEATURES, add_features, add_labels, build_candidates,
-    build_feature_tables, evaluate_ranked,
-)
+from .ranker import add_features, add_labels, build_candidates, build_feature_tables
 from .retrieval import make_faiss_recommender
 from .split import leave_last_out
 from .twotower import make_two_tower_recommender
-
-
-def train_ranker(val_c, seed=42):
-    """LambdaRank ranker, early-stopped on a 20% slice of users."""
-    users = sorted(val_c["user_id"].unique())
-    rng = np.random.default_rng(seed)
-    es_users = set(rng.choice(users, size=len(users) // 5, replace=False))
-    is_es = val_c["user_id"].isin(es_users)
-
-    tr = val_c[~is_es].sort_values("user_id")
-    es = val_c[is_es].sort_values("user_id")
-    sizes = lambda d: d.groupby("user_id", sort=False).size().values
-
-    ranker = lgb.LGBMRanker(
-        objective="lambdarank", n_estimators=500, learning_rate=0.05,
-        num_leaves=31, min_child_samples=50, random_state=seed, verbose=-1,
-    )
-    ranker.fit(
-        tr[FEATURES], tr["label"], group=sizes(tr),
-        eval_set=[(es[FEATURES], es["label"])], eval_group=[sizes(es)],
-        eval_at=[10],
-        callbacks=[lgb.early_stopping(30), lgb.log_evaluation(25)],
-    )
-    return ranker
 
 
 def main(data_dir="data/ml-1m", out_dir="artifacts", k_cand=100, svd_factors=128, tt_epochs=20):
@@ -71,7 +45,7 @@ def main(data_dir="data/ml-1m", out_dir="artifacts", k_cand=100, svd_factors=128
     assert svd.user_map == tt.user_map and np.array_equal(svd.item_ids, tt.item_ids)
     retrievers = [svd, make_faiss_recommender(tt)]
 
-    # ranker data: candidates + features, labeled with val (train ranker) and test (evaluate)
+    # ranker data: candidates + features, labeled with val (to train) and test (to evaluate)
     print("== building ranker data ==")
     tables = build_feature_tables(train, movies)
     users = sorted(val["user_id"].unique())
@@ -82,20 +56,10 @@ def main(data_dir="data/ml-1m", out_dir="artifacts", k_cand=100, svd_factors=128
         add_labels(build_candidates(retrievers, users, seen_train, k_cand), val), tables, svd, tt)
     test_c = add_features(
         add_labels(build_candidates(retrievers, users, seen_trval, k_cand), test), tables, svd, tt)
+    val_c.to_parquet(out_dir / "val_candidates.parquet")
+    test_c.to_parquet(out_dir / "test_candidates.parquet")
 
-    # stage 2: ranker
-    print("== training ranker ==")
-    ranker = train_ranker(val_c)
-
-    test_c = test_c.sort_values("user_id").reset_index(drop=True)
-    metrics = {
-        "two_stage": evaluate_ranked(test_c, ranker.predict(test_c[FEATURES]), n_users=len(test), k=10),
-        "svd_alone": evaluate(svd, train_val, test, k=10),
-        "candidate_ceiling": float(test_c.groupby("user_id")["label"].max().mean()),
-    }
-    print(json.dumps(metrics, indent=2))
-
-    # save everything the API needs
+    # artifacts the API needs
     user_ids = np.array(sorted(svd.user_map, key=svd.user_map.get))
     np.savez_compressed(
         out_dir / "retrieval.npz",
@@ -103,12 +67,22 @@ def main(data_dir="data/ml-1m", out_dir="artifacts", k_cand=100, svd_factors=128
         svd_user=svd.user_factors, svd_item=svd.item_factors,
         tt_user=tt.user_emb, tt_item=tt.item_emb,
     )
-    ranker.booster_.save_model(str(out_dir / "ranker.txt"))
     pd.to_pickle(tables, out_dir / "tables.pkl")
     pd.to_pickle(df.groupby("user_id")["item_id"].apply(set).to_dict(), out_dir / "seen.pkl")
     movies.to_parquet(out_dir / "movies.parquet")
+
+    metrics = {
+        "svd_alone": evaluate(svd, train_val, test, k=10),
+        "candidate_ceiling": float(test_c.groupby("user_id")["label"].max().mean()),
+    }
     (out_dir / "metrics.json").write_text(json.dumps(metrics, indent=2))
-    print(f"saved artifacts to {out_dir}/")
+
+    # stage 2 runs in a fresh process, so LightGBM never shares memory with torch/faiss
+    print("== training ranker (separate process) ==")
+    subprocess.run(
+        [sys.executable, "-m", "src.recsys.fit_ranker", "--out-dir", str(out_dir)],
+        check=True,
+    )
 
 
 if __name__ == "__main__":
